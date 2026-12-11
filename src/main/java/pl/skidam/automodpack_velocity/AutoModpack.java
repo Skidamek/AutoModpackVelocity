@@ -62,6 +62,9 @@ public class AutoModpack {
             logger.info("AutoModpack downloads are limited to {} Mbit/s in total", config.bandwidthLimit());
         }
         HolepunchRoutes routes = new HolepunchRoutes(proxy, config, logger, shaper);
+        ConfigConnect configConnect = new ConfigConnect();
+        proxy.getChannelRegistrar().register(ConfigConnect.CHANNEL);
+        proxy.getEventManager().register(this, configConnect);
         VelocityChannelInitializer.inject(proxy,
                 channel -> {
                     NettyLoginRouter router = new NettyLoginRouter(routes);
@@ -73,7 +76,7 @@ public class AutoModpack {
                 },
                 channel -> {
                     if (channel.pipeline().get(MINECRAFT_ENCODER) != null) {
-                        channel.pipeline().addAfter(MINECRAFT_ENCODER, ConnectRewriter.HANDLER_NAME, new ConnectRewriter(config, logger, routes));
+                        channel.pipeline().addAfter(MINECRAFT_ENCODER, ConnectRewriter.HANDLER_NAME, new ConnectRewriter(config, logger, configConnect, routes));
                     }
                 });
         logger.info("AutoModpack downloads are relayed through the proxy port");

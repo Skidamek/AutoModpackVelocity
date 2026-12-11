@@ -11,10 +11,11 @@
 
 AutoModpack normally expects the Minecraft server and the AutoModpack file host to be directly reachable by the client. In a Velocity network, the client connects to the proxy first, while the actual modded servers live behind it. This plugin bridges that gap by making Velocity look like the AutoModpack host and forwarding the real file traffic to the correct backend server.
 
-There are two parts involved:
+There are three parts involved:
 
 1. **Login-phase communication:** AutoModpack sends its connection details during Minecraft's login plugin message phase. Velocity does not normally forward those backend login plugin messages to the player after the proxy login has completed, so this plugin depends on [LoginPhaseProxy](https://modrinth.com/plugin/loginphaseproxy) to proxy that login-phase communication between the player and the selected backend server.
 2. **AutoModpack traffic proxying:** When a backend server sends AutoModpack's `automodpack:connect` login message, AutoModpack Velocity writes a marker for that backend into the message sent to the client. The client keeps the marker and sends it with every download from this server, so the plugin knows which backend each download belongs to.
+3. **Server switches:** A switch is not a new login for the client, so the client cannot answer the new backend's `automodpack:connect` itself. The plugin answers it with the byte the client sent at its first login. From Minecraft 1.20.2, the plugin then sends the backend's `automodpack:connect` to the client in the configuration phase and holds the switch until the client replies.
 
 After that, the client downloads the modpack exactly as it would with standalone AutoModpack, but its TCP connection goes through this plugin:
 
@@ -33,6 +34,14 @@ This plugin does not generate modpacks, decide which files belong in them, or ad
 ### One modpack per proxy address
 
 The proxy's address is the server players trust, so the client keeps one trusted certificate for it. Backends that players switch between should share AutoModpack's certificate (copy `automodpack/credentials` from one backend to the others).
+
+### Modpack updates are not triggered on server switches before 1.20.2
+
+Minecraft before 1.20.2 has no configuration phase, so on a server switch the client never sees the new backend's modpack and no update check is triggered. The backend gets the answer the client gave at its first login, so a player who joined with AutoModpack gets in even when the new backend hosts another modpack. A player whose first server has no AutoModpack has no answer to reuse, so a backend that requires AutoModpack refuses them on a switch.
+
+**Workaround 1:** Make the modded server the one players join first (the first server in the try list, or the forced host).
+
+**Workaround 2:** Use a dedicated lobby server with AutoModpack as the entry point, hosting the same modpack as the other backend servers.
 
 ### NeoForge players are kicked with "Your connection to backend encountered a problem"
 

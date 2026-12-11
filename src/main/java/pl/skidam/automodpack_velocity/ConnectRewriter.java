@@ -12,36 +12,56 @@ import com.velocitypowered.proxy.connection.MinecraftConnection;
 import com.velocitypowered.proxy.connection.backend.VelocityServerConnection;
 import com.velocitypowered.proxy.protocol.ProtocolUtils;
 import com.velocitypowered.proxy.protocol.packet.LoginPluginMessagePacket;
+import com.velocitypowered.proxy.protocol.packet.LoginPluginResponsePacket;
 import com.velocitypowered.proxy.protocol.packet.ServerLoginSuccessPacket;
 
 import io.netty.buffer.ByteBuf;
-import io.netty.channel.ChannelInboundHandlerAdapter;
+import io.netty.buffer.ByteBufUtil;
+import io.netty.channel.ChannelDuplexHandler;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelPromise;
 import pl.skidam.mcholepunch.Marker;
 
-final class ConnectRewriter extends ChannelInboundHandlerAdapter {
+// After the encoder, so it sees packets both ways.
+final class ConnectRewriter extends ChannelDuplexHandler {
     static final String HANDLER_NAME = "automodpack-connect-rewriter";
     static final String CHANNEL = "automodpack:connect";
     private static final Set<String> WARNED = ConcurrentHashMap.newKeySet();
 
     private final ProxyConfig config;
     private final Logger logger;
+    private final ConfigConnect configConnect;
     private final HolepunchRoutes routes;
+    private int connectQueryId = Integer.MIN_VALUE;
 
-    ConnectRewriter(ProxyConfig config, Logger logger, HolepunchRoutes routes) {
+    ConnectRewriter(ProxyConfig config, Logger logger, ConfigConnect configConnect, HolepunchRoutes routes) {
         this.config = config;
         this.logger = logger;
+        this.configConnect = configConnect;
         this.routes = routes;
     }
 
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) {
         if (msg instanceof LoginPluginMessagePacket packet && CHANNEL.equals(packet.getChannel())) {
+            connectQueryId = packet.getId();
             msg = rewritten(ctx, packet);
         } else if (msg instanceof ServerLoginSuccessPacket) {
             ctx.pipeline().remove(this);
         }
         ctx.fireChannelRead(msg);
+    }
+
+    // Any reply byte means an rc.8+ client.
+    @Override
+    public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
+        if (msg instanceof LoginPluginResponsePacket response && response.getId() == connectQueryId
+                && response.isSuccess() && response.content().isReadable()) {
+            if (association(ctx) instanceof VelocityServerConnection server) {
+                configConnect.saveLoginAnswer(server.getPlayer(), ByteBufUtil.getBytes(response.content()));
+            }
+        }
+        super.write(ctx, msg, promise);
     }
 
     private Object rewritten(ChannelHandlerContext ctx, LoginPluginMessagePacket packet) {
