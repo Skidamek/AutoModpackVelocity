@@ -1,188 +1,91 @@
 package pl.skidam.automodpack_velocity.initializer;
 
-import io.netty.channel.Channel;
-import io.netty.channel.ChannelInitializer;
-import pl.skidam.automodpack_velocity.Constants;
-
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.function.Consumer;
 
-import static pl.skidam.automodpack_velocity.Constants.logger;
-import static pl.skidam.automodpack_velocity.Constants.proxyConfig;
+import com.velocitypowered.api.proxy.ProxyServer;
 
-public class VelocityChannelInitializer {
+import io.netty.channel.Channel;
+import io.netty.channel.ChannelInitializer;
 
-    private static final String COMPATIBILITY_ERROR = "Unable to inject AutoModpack into Velocity. Velocity's "
-            + "private network initializer layout is not compatible with this plugin version.";
+public final class VelocityChannelInitializer {
+    private VelocityChannelInitializer() {}
 
-    public static void inject() {
+    public static void inject(ProxyServer proxy, Consumer<Channel> player, Consumer<Channel> backend) {
         try {
-            // com.velocitypowered.proxy.network.ConnectionManager
-            Object connectionManager = readRequiredField(Constants.proxyServer, "cm", "proxy.cm");
-
-            // com.velocitypowered.proxy.network.ServerChannelInitializerHolder
-            Object serverHolder = readRequiredField(
-                    connectionManager,
-                    "serverChannelInitializer",
-                    "proxy.cm.serverChannelInitializer");
-            InitializerInjection frontendInjection = prepareInitializerInjection(
-                    serverHolder,
-                    "proxy.cm.serverChannelInitializer.initializer",
-                    InitializerSide.FRONTEND);
-
-            // com.velocitypowered.proxy.network.BackendChannelInitializerHolder
-            Object backendHolder = readRequiredField(
-                    connectionManager,
-                    "backendChannelInitializer",
-                    "proxy.cm.backendChannelInitializer");
-            InitializerInjection backendInjection = prepareInitializerInjection(
-                    backendHolder,
-                    "proxy.cm.backendChannelInitializer.initializer",
-                    InitializerSide.BACKEND);
-
-            // Install our ChannelInitializers to inject the FrontendInterceptor/BackendInterceptor into the pipeline
-            backendInjection.install();
-            if (proxyConfig.proxyHost && proxyConfig.port == -1)
-                frontendInjection.install();
-            
-            logger.info("Velocity network initializers injected successfully.");
-        } catch (ReflectiveOperationException | IllegalArgumentException | SecurityException e) {
-            throw new VelocityCompatibilityException(COMPATIBILITY_ERROR + " " + e.getMessage(), e);
-        } catch (Exception e) {
-            throw new VelocityCompatibilityException("Failed to inject AutoModpack Velocity channel initializers.", e);
+            Object connectionManager = read(proxy, "cm");
+            Wrap players = prepare(read(connectionManager, "serverChannelInitializer"), player);
+            Wrap backends = prepare(read(connectionManager, "backendChannelInitializer"), backend);
+            players.install();
+            backends.install();
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            throw new IllegalStateException("Cannot hook into Velocity's network initializers; this Velocity build is not supported by this AutoModpack Velocity version", e);
         }
     }
 
-    private static Object readRequiredField(Object instance, String name, String path) throws ReflectiveOperationException {
-        if (instance == null) {
-            throw new IllegalArgumentException(path + " owner is null");
+    private static Wrap prepare(Object holder, Consumer<Channel> extra) throws ReflectiveOperationException {
+        Field field = field(holder.getClass(), "initializer");
+        if (!(field.get(holder) instanceof ChannelInitializer<?> original)) {
+            throw new IllegalStateException(holder.getClass().getName() + ".initializer is not a ChannelInitializer");
         }
-
-        Field field = field(instance, name);
-        Object value = field.get(instance);
-        if (value == null) {
-            throw new IllegalArgumentException(path + " is null");
+        if (!field.getType().isAssignableFrom(Wrapped.class)) {
+            throw new IllegalStateException(holder.getClass().getName() + ".initializer cannot hold a wrapper");
         }
+        return new Wrap(holder, field, new Wrapped(original, method(original.getClass(), "initChannel", Channel.class), extra));
+    }
 
-        logger.debug("Velocity compatibility check: {} resolved to {}", path, value.getClass().getName());
+    private static Object read(Object owner, String name) throws ReflectiveOperationException {
+        Object value = field(owner.getClass(), name).get(owner);
+        if (value == null) throw new IllegalStateException(owner.getClass().getName() + "." + name + " is null");
         return value;
     }
 
-    private static InitializerInjection prepareInitializerInjection(Object holder, String path, InitializerSide side)
-            throws ReflectiveOperationException {
-        Field field = field(holder, "initializer");
-        Object currentInitializer = field.get(holder);
-        ChannelInitializer<Channel> initializer = channelInitializer(currentInitializer, path);
-
-        if (!field.getType().isAssignableFrom(side.wrapperClass())) {
-            throw new IllegalArgumentException(path + " field type is " + field.getType().getName()
-                    + ", cannot assign " + side.wrapperClass().getName());
-        }
-
-        return new InitializerInjection(holder, field, initializer, side, path);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static ChannelInitializer<Channel> channelInitializer(Object value, String path) {
-        if (value == null) {
-            throw new IllegalArgumentException(path + " is null");
-        }
-
-        if (!(value instanceof ChannelInitializer<?> initializer)) {
-            throw new IllegalArgumentException(path + " is " + value.getClass().getName()
-                    + ", expected " + ChannelInitializer.class.getName());
-        }
-
-        return (ChannelInitializer<Channel>) initializer;
-    }
-
-    private static Field field(Object instance, String name) throws NoSuchFieldException {
-        return field(instance.getClass(), name);
-    }
-
     private static Field field(Class<?> type, String name) throws NoSuchFieldException {
-        Class<?> current = type;
-        while (current != null) {
+        for (Class<?> current = type; current != null; current = current.getSuperclass()) {
             try {
                 Field field = current.getDeclaredField(name);
                 field.setAccessible(true);
                 return field;
             } catch (NoSuchFieldException ignored) {
-                current = current.getSuperclass();
             }
         }
-        throw new NoSuchFieldException("Field '" + name + "' not found in " + type.getName()
-                + " or its superclasses");
+        throw new NoSuchFieldException(type.getName() + "." + name);
     }
 
-    protected static Method method(Class<?> type, String name, Class<?> arg) throws NoSuchMethodException {
-        Class<?> current = type;
-        while (current != null) {
+    private static Method method(Class<?> type, String name, Class<?> argument) throws NoSuchMethodException {
+        for (Class<?> current = type; current != null; current = current.getSuperclass()) {
             try {
-                Method method = current.getDeclaredMethod(name, arg);
+                Method method = current.getDeclaredMethod(name, argument);
                 method.setAccessible(true);
                 return method;
             } catch (NoSuchMethodException ignored) {
-                current = current.getSuperclass();
             }
         }
-        throw new NoSuchMethodException("Method '" + name + "(" + arg.getName() + ")' not found in "
-                + type.getName() + " or its superclasses");
+        throw new NoSuchMethodException(type.getName() + "." + name);
     }
 
-    public static final class VelocityCompatibilityException extends RuntimeException {
-        public VelocityCompatibilityException(String message, Throwable cause) {
-            super(message, cause);
-        }
-    }
-
-    private record InitializerInjection(
-            Object holder,
-            Field field,
-            ChannelInitializer<Channel> initializer,
-            InitializerSide side,
-            String path) {
-
+    private record Wrap(Object holder, Field field, Wrapped wrapper) {
         void install() throws IllegalAccessException {
-            field.set(holder, side.wrap(initializer));
-            logger.debug("Installed {} Velocity channel initializer wrapper around {}.",
-                    side.logName,
-                    initializer.getClass().getName());
+            field.set(holder, wrapper);
         }
     }
 
-    private enum InitializerSide {
-        FRONTEND("frontend") {
-            @Override
-            ChannelInitializer<Channel> wrap(ChannelInitializer<Channel> initializer) {
-                return new FrontendChannelInitializer(initializer);
-            }
+    private static final class Wrapped extends ChannelInitializer<Channel> {
+        private final ChannelInitializer<?> original;
+        private final Method initChannel;
+        private final Consumer<Channel> extra;
 
-            @Override
-            Class<?> wrapperClass() {
-                return FrontendChannelInitializer.class;
-            }
-        },
-        BACKEND("backend") {
-            @Override
-            ChannelInitializer<Channel> wrap(ChannelInitializer<Channel> initializer) {
-                return new BackendChannelInitializer(initializer);
-            }
-
-            @Override
-            Class<?> wrapperClass() {
-                return BackendChannelInitializer.class;
-            }
-        };
-
-        private final String logName;
-
-        InitializerSide(String logName) {
-            this.logName = logName;
+        Wrapped(ChannelInitializer<?> original, Method initChannel, Consumer<Channel> extra) {
+            this.original = original;
+            this.initChannel = initChannel;
+            this.extra = extra;
         }
 
-        abstract ChannelInitializer<Channel> wrap(ChannelInitializer<Channel> initializer);
-
-        abstract Class<?> wrapperClass();
+        @Override
+        protected void initChannel(Channel channel) throws Exception {
+            initChannel.invoke(original, channel);
+            extra.accept(channel);
+        }
     }
 }

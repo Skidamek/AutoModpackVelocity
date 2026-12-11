@@ -8,6 +8,10 @@ plugins {
 
 repositories {
     mavenCentral()
+    maven("https://skidamek.github.io/maven/") {
+        name = "Skidamek"
+        content { includeGroup("pl.skidam") }
+    }
 
     // PaperMC Maven (https://docs.papermc.io/velocity/dev/creating-your-first-plugin/#setting-up-the-dependency)
     exclusiveContent {
@@ -23,8 +27,9 @@ repositories {
     }
 }
 
-val pinnedVelocityVersion = "3.5.0-SNAPSHOT"
-val pinnedVelocityBuild = 593
+val pinnedVelocityVersion = "4.3.1"
+val pinnedVelocityBuild = 45
+val mcholepunchVersion = "0.2.0"
 
 val downloadVelocityBuild = tasks.register<DownloadVelocityBuild>("downloadVelocityBuild") {
     velocityVersion.set(pinnedVelocityVersion)
@@ -41,12 +46,30 @@ dependencies {
     // bStats
     implementation("org.bstats:bstats-velocity:3.2.1")
 
-    // Additional dependencies
+    // Netty, Gson and log4j come from Velocity
     compileOnly("io.netty:netty-transport:4.2.10.Final")
+    implementation("pl.skidam:mcholepunch-core:$mcholepunchVersion") { isTransitive = false }
+    implementation("pl.skidam:mcholepunch-server-netty:$mcholepunchVersion") { isTransitive = false }
+    implementation("pl.skidam:toml-edit:0.4.1")
+
+    testImplementation(files(downloadVelocityBuild.flatMap { it.outputFile }))
+    testImplementation(platform("org.junit:junit-bom:5.12.2"))
+    testImplementation("org.junit.jupiter:junit-jupiter")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
+tasks.test {
+    useJUnitPlatform()
+}
+
+// Velocity 4 ships Java 25 classes; emit Java 21 bytecode so Velocity 3.5 still loads the plugin.
 java {
-    toolchain.languageVersion = JavaLanguageVersion.of(21)
+    toolchain.languageVersion = JavaLanguageVersion.of(25)
+    disableAutoTargetJvm()
+}
+
+tasks.withType<JavaCompile>().configureEach {
+    options.release = 21
 }
 
 tasks {
@@ -57,7 +80,10 @@ tasks {
     shadowJar {
         // Relocate bundled dependencies to avoid conflicts with other plugins
         // that might shade the same library. Replace with your group ID.
-        relocate("org.bstats", project.group.toString() + "." + project.property("id") + ".libs.bstats")
+        val libs = project.group.toString() + "." + project.property("id") + ".libs"
+        relocate("org.bstats", "$libs.bstats")
+        relocate("pl.skidam.mcholepunch", "$libs.mcholepunch")
+        relocate("pl.skidam.tomledit", "$libs.tomledit")
 
         // Strip unnecessary files from the shadow jar
         minimize()
@@ -74,7 +100,7 @@ tasks {
         build(pinnedVelocityBuild)
 
         downloadPlugins {
-            modrinth("loginphaseproxy", "0.2.0-beta")
+            modrinth("loginphaseproxy", "1.0.0")
         }
     }
 }
